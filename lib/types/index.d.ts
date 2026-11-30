@@ -28,9 +28,9 @@ declare const backgroundServer: BackgroundServer;
  *            progressBar?: {max: number, value: number, indeterminate?: boolean},
  *            foregroundServiceType?: Array<'dataSync'|'mediaPlayback'|'phoneCall'|'location'|'connectedDevice'|'mediaProjection'|'camera'|'microphone'|'health'|'remoteMessaging'|'systemExempted'|'shortService'|'specialUse'>
  *            }} BackgroundTaskOptions
- * @extends EventEmitter<'expiration',any>
+ * @extends EventEmitter<'expiration'|'stopped',any>
  */
-declare class BackgroundServer extends EventEmitter<"expiration", any> {
+declare class BackgroundServer extends EventEmitter<"expiration" | "stopped", any> {
     /** @private */
     private _runnedTasks;
     /** @private @type {(arg0?: any) => void} */
@@ -79,6 +79,11 @@ declare class BackgroundServer extends EventEmitter<"expiration", any> {
      * It returns `true` if `start()` has been called and the task has not finished.
      *
      * It returns `false` if `stop()` has been called, **even if the task has not finished**.
+     * It also returns `false` after an `'expiration'` or `'stopped'` event, since that means
+     * the native side has already stopped the task.
+     *
+     * On Android, `start()` only resolves once the service is in the foreground and rejects
+     * otherwise, so a failed `start()` leaves this at `false`.
      */
     isRunning(): boolean;
     /**
