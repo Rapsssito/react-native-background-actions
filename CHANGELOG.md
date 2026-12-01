@@ -1,3 +1,13 @@
+# [4.2.0](https://github.com/Rapsssito/react-native-background-actions/compare/v4.1.1...v4.2.0) (2026-12-01)
+
+### Bug Fixes
+
+* **Android:** keep JS informed when the service stops on its own ([#274](https://github.com/Rapsssito/react-native-background-actions/issues/274)) ([43e3e5d](https://github.com/Rapsssito/react-native-background-actions/commit/43e3e5d906196b669a5105728a62ef8bdecf7300))
+
+### Features
+
+* **iOS:** add Swift Package Manager support ([#275](https://github.com/Rapsssito/react-native-background-actions/issues/275)) ([187bfd0](https://github.com/Rapsssito/react-native-background-actions/commit/187bfd093945bc3a546b842f68579c7bb438dc82))
+
 ## [4.1.1](https://github.com/Rapsssito/react-native-background-actions/compare/v4.1.0...v4.1.1) (2026-11-27)
 
 ### Bug Fixes
