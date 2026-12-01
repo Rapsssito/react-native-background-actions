@@ -8,6 +8,11 @@ import {
 // @ts-ignore
 const mockedEventEmitter = /** @type {{ addListener: jest.Mock<any, any> }} */ (nativeEventEmitter);
 
+// Returns the callback registered on the native emitter for `name`
+/** @param {string} name */
+const nativeListener = (name) =>
+    mockedEventEmitter.addListener.mock.calls.find((c) => c[0] === name)[1];
+
 // Flush promises
 const flushPromises = () => new Promise(setImmediate);
 
@@ -188,6 +193,150 @@ test('expiration-event', () => {
     Platform.OS = 'ios';
     const expirationHandler = jest.fn();
     BackgroundActions.on('expiration', expirationHandler);
-    mockedEventEmitter.addListener.mock.calls[0][1]();
+    nativeListener('expiration')();
     expect(expirationHandler).toHaveBeenCalledTimes(1);
+});
+
+test('expiration-event-marks-not-running', async () => {
+    Platform.OS = 'android';
+    let promiseFinish = () => {};
+    const defaultTask = jest.fn(
+        // @ts-ignore
+        async () => await new Promise((resolve) => (promiseFinish = resolve))
+    );
+    await BackgroundActions.start(defaultTask, defaultOptions);
+    expect(BackgroundActions.isRunning()).toBe(true);
+    // Simulate the OS killing the background task (e.g. Android onTimeout) without
+    // the JS side ever calling stop().
+    nativeListener('expiration')();
+    expect(BackgroundActions.isRunning()).toBe(false);
+    promiseFinish(); // Clear the promise
+});
+
+test('stale-task-does-not-stop-newer-session', async () => {
+    Platform.OS = 'android';
+    let promiseFinish1 = () => {};
+    const task1 = jest.fn(
+        // @ts-ignore
+        async () => await new Promise((resolve) => (promiseFinish1 = resolve))
+    );
+    let promiseFinish2 = () => {};
+    const task2 = jest.fn(
+        // @ts-ignore
+        async () => await new Promise((resolve) => (promiseFinish2 = resolve))
+    );
+
+    await BackgroundActions.start(task1, defaultOptions);
+    expect(BackgroundActions.isRunning()).toBe(true);
+
+    // Restart (e.g. from within an 'expiration' handler) while task1 is still pending.
+    await BackgroundActions.start(task2, defaultOptions);
+    expect(BackgroundActions.isRunning()).toBe(true);
+
+    RNBackgroundActionsModule.stop.mockClear();
+    // The stale task1 finally settles naturally, after being superseded.
+    promiseFinish1();
+    await flushPromises();
+
+    // It must not have torn down the newer, still-running session.
+    expect(RNBackgroundActionsModule.stop).toHaveBeenCalledTimes(0);
+    expect(BackgroundActions.isRunning()).toBe(true);
+
+    promiseFinish2();
+    await flushPromises();
+    expect(RNBackgroundActionsModule.stop).toHaveBeenCalledTimes(1);
+    expect(BackgroundActions.isRunning()).toBe(false);
+});
+
+test('stopped-event-marks-not-running', async () => {
+    Platform.OS = 'android';
+    let promiseFinish = () => {};
+    const task = jest.fn(
+        // @ts-ignore
+        async () => await new Promise((resolve) => (promiseFinish = resolve))
+    );
+    await BackgroundActions.start(task, defaultOptions);
+    expect(BackgroundActions.isRunning()).toBe(true);
+    const handler = jest.fn(() => expect(BackgroundActions.isRunning()).toBe(false));
+    BackgroundActions.on('stopped', handler);
+    // Simulate the native service stopping on its own with no start() waiting for it.
+    nativeListener('stopped')({ reason: 'permission' });
+    expect(handler).toHaveBeenCalledWith({ reason: 'permission' });
+    expect(BackgroundActions.isRunning()).toBe(false);
+    BackgroundActions.off('stopped', handler);
+    promiseFinish();
+    await flushPromises();
+});
+
+test('failed-start-keeps-not-running', async () => {
+    Platform.OS = 'android';
+    RNBackgroundActionsModule.start.mockRejectedValueOnce(
+        Object.assign(new Error('denied'), { code: 'E_PERMISSION' })
+    );
+    await expect(
+        BackgroundActions.start(
+            jest.fn(async () => {}),
+            defaultOptions
+        )
+    ).rejects.toMatchObject({ code: 'E_PERMISSION' });
+    expect(BackgroundActions.isRunning()).toBe(false);
+});
+
+test('failed-restart-clears-running', async () => {
+    Platform.OS = 'android';
+    let promiseFinish = () => {};
+    const task = jest.fn(
+        // @ts-ignore
+        async () => await new Promise((resolve) => (promiseFinish = resolve))
+    );
+    await BackgroundActions.start(task, defaultOptions);
+    expect(BackgroundActions.isRunning()).toBe(true);
+    // Native start() stops the previous service before starting the new one, so a failed
+    // restart leaves nothing running.
+    RNBackgroundActionsModule.start.mockRejectedValueOnce(
+        Object.assign(new Error('denied'), { code: 'E_PERMISSION' })
+    );
+    // The new task must stay pending: the jest mock of registerHeadlessTask runs it right
+    // away, and a task that finishes would call stop() and hide the bug.
+    let promiseFinish2 = () => {};
+    const task2 = jest.fn(
+        // @ts-ignore
+        async () => await new Promise((resolve) => (promiseFinish2 = resolve))
+    );
+    await expect(BackgroundActions.start(task2, defaultOptions)).rejects.toMatchObject({
+        code: 'E_PERMISSION',
+    });
+    expect(BackgroundActions.isRunning()).toBe(false);
+    promiseFinish();
+    promiseFinish2();
+    await flushPromises();
+});
+
+test('stale-start-does-not-mark-running', async () => {
+    Platform.OS = 'android';
+    // Two non-awaited starts: A's native start resolves, then B's fails.
+    /** @type {(v?: any) => void} */
+    let resolveA = () => {};
+    /** @type {(e: any) => void} */
+    let rejectB = () => {};
+    RNBackgroundActionsModule.start
+        .mockImplementationOnce(() => new Promise((resolve) => (resolveA = resolve)))
+        .mockImplementationOnce(() => new Promise((_, reject) => (rejectB = reject)));
+    let finishA = () => {};
+    // @ts-ignore
+    const taskA = jest.fn(async () => await new Promise((resolve) => (finishA = resolve)));
+    let finishB = () => {};
+    // @ts-ignore
+    const taskB = jest.fn(async () => await new Promise((resolve) => (finishB = resolve)));
+    const startA = BackgroundActions.start(taskA, defaultOptions);
+    const startB = BackgroundActions.start(taskB, defaultOptions);
+    resolveA();
+    await startA;
+    rejectB(Object.assign(new Error('denied'), { code: 'E_PERMISSION' }));
+    await expect(startB).rejects.toMatchObject({ code: 'E_PERMISSION' });
+    // A was superseded by B, so A resolving must not mark anything as running.
+    expect(BackgroundActions.isRunning()).toBe(false);
+    finishA();
+    finishB();
+    await flushPromises();
 });

@@ -20,7 +20,10 @@ import androidx.core.app.ServiceCompat;
 
 import com.facebook.react.HeadlessJsTaskService;
 import com.facebook.react.bridge.Arguments;
+import com.facebook.react.bridge.ReactContext;
+import com.facebook.react.bridge.WritableMap;
 import com.facebook.react.jstasks.HeadlessJsTaskConfig;
+import com.facebook.react.modules.core.DeviceEventManagerModule;
 
 final public class RNBackgroundActionsTask extends HeadlessJsTaskService {
 
@@ -28,6 +31,11 @@ final public class RNBackgroundActionsTask extends HeadlessJsTaskService {
 
     public static final int SERVICE_NOTIFICATION_ID = 92901;
     private static final String CHANNEL_ID = "RN_BACKGROUND_ACTIONS_CHANNEL";
+
+    // Guards against Service#callOnTimeout(), which calls both onTimeout(int) and
+    // onTimeout(int, int) for a single OS timeout on 'shortService'-typed tasks (API 34+),
+    // so the 'expiration' event isn't emitted twice for one real timeout.
+    private boolean hasTimedOut = false;
 
     @SuppressLint("UnspecifiedImmutableFlag")
     @NonNull
@@ -88,17 +96,21 @@ final public class RNBackgroundActionsTask extends HeadlessJsTaskService {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent == null) {
-            stopSelf(startId);
-            return START_NOT_STICKY;
-        }
-        final Bundle extras = intent.getExtras();
+        // A new start command means this service instance is (re)beginning a task, so any
+        // previous timeout no longer applies (the instance may have been reused across a
+        // stop/restart race instead of being destroyed).
+        hasTimedOut = false;
+        final Bundle extras = intent != null ? intent.getExtras() : null;
         if (extras == null) {
             // Nothing to run without task options: stop instead of crashing the app
-            Log.w(TAG, "onStartCommand: intent has no extras, stopping service");
+            Log.w(TAG, "onStartCommand: no task options, stopping service");
+            emitStoppedEvent("no_task_options");
             stopSelf(startId);
             return START_NOT_STICKY;
         }
+        final int startToken = extras.getInt(PendingStart.EXTRA_TOKEN, -1);
+        // false: intent redelivered by the system after the process died, no start() waits for it
+        final boolean fromThisProcess = extras.getLong(PendingStart.EXTRA_SESSION, 0L) == PendingStart.SESSION;
         final BackgroundTaskOptions bgOptions = new BackgroundTaskOptions(extras);
         createNotificationChannel(bgOptions.getTaskTitle(), bgOptions.getTaskDesc()); // Necessary creating channel for API 26+
         // Create the notification
@@ -117,6 +129,14 @@ final public class RNBackgroundActionsTask extends HeadlessJsTaskService {
                 notification,
                 foregroundServiceType
             );
+            if (fromThisProcess && !PendingStart.resolve(startToken)) {
+                // Superseded or stopped from JS before reaching the foreground: don't run the task.
+                // startForeground() was still called, as stopping before it can crash the app.
+                Log.w(TAG, "onStartCommand: start was superseded or stopped, stopping service");
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+                stopSelf(startId);
+                return START_NOT_STICKY;
+            }
         } catch (RuntimeException e) {
             final boolean startNotAllowed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                     && e instanceof android.app.ForegroundServiceStartNotAllowedException;
@@ -125,6 +145,14 @@ final public class RNBackgroundActionsTask extends HeadlessJsTaskService {
             // foreground service type (e.g. location) is missing or was revoked.
             if (startNotAllowed || e instanceof SecurityException) {
                 Log.w(TAG, "startForeground failed, stopping service", e);
+                // Tell JS: reject the start() waiting for this service (nothing to do if it was
+                // superseded or stopped meanwhile), or emit 'stopped' if no start() waits for it
+                // (intent redelivered by the system after the process died).
+                if (fromThisProcess) {
+                    PendingStart.reject(startToken, startNotAllowed ? "E_START_NOT_ALLOWED" : "E_PERMISSION", e);
+                } else {
+                    emitStoppedEvent(startNotAllowed ? "start_not_allowed" : "permission");
+                }
                 stopSelf(startId);
                 return START_NOT_STICKY;
             }
@@ -136,13 +164,48 @@ final public class RNBackgroundActionsTask extends HeadlessJsTaskService {
     @Override
     public void onTimeout(int startId) {
         super.onTimeout(startId);
-        stopSelf(startId);
+        onOsTimeout(startId);
     }
 
     @Override
     public void onTimeout(int startId, int fgsType) {
         super.onTimeout(startId, fgsType);
+        onOsTimeout(startId);
+    }
+
+    /**
+     * Called when the OS forcibly stops this foreground service because it ran longer than the
+     * type-specific time limit (API 34+). The JS side has no other way to learn that the service
+     * was killed, so it must be notified before the service actually stops.
+     */
+    private void onOsTimeout(int startId) {
+        if (!hasTimedOut) {
+            hasTimedOut = true;
+            emitEvent("expiration", null);
+        }
         stopSelf(startId);
+    }
+
+    private void emitStoppedEvent(@NonNull final String reason) {
+        final WritableMap payload = Arguments.createMap();
+        payload.putString("reason", reason);
+        emitEvent("stopped", payload);
+    }
+
+    private void emitEvent(@NonNull final String name, @Nullable final WritableMap payload) {
+        try {
+            // Not getReactNativeHost(): it throws in the New Architecture
+            final ReactContext reactContext = BackgroundActionsModule.getLastReactContext();
+            if (reactContext != null) {
+                reactContext
+                        .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
+                        .emit(name, payload);
+            }
+        } catch (RuntimeException e) {
+            // The React instance can be mid-teardown when the service is stopped by the OS.
+            // Failing to notify JS must never prevent stopSelf().
+            Log.w(TAG, "Failed to send '" + name + "' event to JS", e);
+        }
     }
 
     private void createNotificationChannel(@NonNull final String taskTitle, @NonNull final String taskDesc) {

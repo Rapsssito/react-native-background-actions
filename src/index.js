@@ -12,7 +12,7 @@ import EventEmitter from 'eventemitter3';
  *            progressBar?: {max: number, value: number, indeterminate?: boolean},
  *            foregroundServiceType?: Array<'dataSync'|'mediaPlayback'|'phoneCall'|'location'|'connectedDevice'|'mediaProjection'|'camera'|'microphone'|'health'|'remoteMessaging'|'systemExempted'|'shortService'|'specialUse'>
  *            }} BackgroundTaskOptions
- * @extends EventEmitter<'expiration',any>
+ * @extends EventEmitter<'expiration'|'stopped',any>
  */
 class BackgroundServer extends EventEmitter {
     constructor() {
@@ -32,7 +32,21 @@ class BackgroundServer extends EventEmitter {
      * @private
      */
     _addListeners() {
-        nativeEventEmitter.addListener('expiration', () => this.emit('expiration'));
+        nativeEventEmitter.addListener('expiration', () => {
+            // The OS has forcibly ended the background task (iOS background time running out,
+            // Android foreground service timeout, ...), so isRunning() must reflect that even
+            // though stop() was never called from JS.
+            this._isRunning = false;
+            this.emit('expiration');
+        });
+        // Android only: iOS doesn't declare this event (subscribing to it is a redbox in debug).
+        if (Platform.OS === 'android')
+            nativeEventEmitter.addListener('stopped', (data) => {
+                // The native service stopped on its own (outside an OS timeout) while no start()
+                // was waiting for it, e.g. after a system restart it could not go foreground.
+                this._isRunning = false;
+                this.emit('stopped', data);
+            });
     }
 
     /**
@@ -63,6 +77,11 @@ class BackgroundServer extends EventEmitter {
      * It returns `true` if `start()` has been called and the task has not finished.
      *
      * It returns `false` if `stop()` has been called, **even if the task has not finished**.
+     * It also returns `false` after an `'expiration'` or `'stopped'` event, since that means
+     * the native side has already stopped the task.
+     *
+     * On Android, `start()` only resolves once the service is in the foreground and rejects
+     * otherwise, so a failed `start()` leaves this at `false`.
      */
     isRunning() {
         return this._isRunning;
@@ -81,8 +100,13 @@ class BackgroundServer extends EventEmitter {
         const finalTask = this._generateTask(task, options.parameters);
         if (Platform.OS === 'android') {
             AppRegistry.registerHeadlessTask(this._currentOptions.taskName, () => finalTask);
+            // The native start() stops any previous service first, so nothing is running until
+            // the new one is confirmed in the foreground.
+            this._isRunning = false;
+            const generation = this._runnedTasks;
             await RNBackgroundActions.start(this._currentOptions);
-            this._isRunning = true;
+            // A newer start() may have been called meanwhile and stopped this service natively.
+            if (this._runnedTasks === generation) this._isRunning = true;
         } else {
             await RNBackgroundActions.start(this._currentOptions);
             this._isRunning = true;
@@ -98,10 +122,16 @@ class BackgroundServer extends EventEmitter {
      */
     _generateTask(task, parameters) {
         const self = this;
+        const taskGeneration = this._runnedTasks;
         return async () => {
             await new Promise((resolve) => {
                 self._stopTask = resolve;
-                task(parameters).then(() => self.stop());
+                task(parameters).then(() => {
+                    // A newer start() may have superseded this task while it was still
+                    // running (e.g. restarted from an 'expiration' handler). Only the
+                    // generation that is still current is allowed to stop the service.
+                    if (self._runnedTasks === taskGeneration) self.stop();
+                });
             });
         };
     }

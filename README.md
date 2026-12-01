@@ -26,6 +26,7 @@ React Native background service library for running **background tasks forever i
   - [Deep Linking](#deep-linking)
   - [Events](#events)
     - ['expiration'](#expiration)
+    - ['stopped'](#stopped)
 - [Maintainers](#maintainers)
 - [Acknowledgments](#acknowledgments)
 - [License](#license)
@@ -90,7 +91,22 @@ await BackgroundService.stop();
 ```
 > If you call stop() on background no new tasks will be able to be started!
 > Don't call .start() twice, as it will stop performing previous background tasks and start a new one. 
-> If .start() is called on the background, it will not have any effect.
+> If .start() is called on the background, it will not have any effect on iOS. On Android 12+ it rejects with `E_START_NOT_ALLOWED`.
+
+On Android, the promise returned by `start()` resolves once the service is actually running in the foreground, and rejects if it cannot get there. `isRunning()` then stays `false`. The rejection `code` is one of:
+- `E_START_NOT_ALLOWED`: Android refused to start a foreground service from the background (Android 12+).
+- `E_PERMISSION`: a runtime permission required by the `foregroundServiceType` is missing or was revoked (Android 14+).
+- `E_START_FAILED`: the service could not be started (the native error message is kept).
+- `E_SUPERSEDED`: `start()` was called again before this one was running.
+- `E_STOPPED`: `stop()` was called before this one was running.
+
+```js
+try {
+    await BackgroundService.start(veryIntensiveTask, options);
+} catch (e) {
+    console.warn('Background task not started:', e.code, e.message);
+}
+```
 
 ### Options
 | Property                | Type                                                       | Description                                                                                                                                                                    |
@@ -216,8 +232,11 @@ function handleOpenURL(evt) {
 
 ### Events
 #### 'expiration'
-**iOS only**
-Listen for the iOS-only expiration handler that allows you to 'clean up' shortly before the app’s remaining background time reaches 0. Check the iOS [documentation](https://developer.apple.com/documentation/uikit/uiapplication/1623031-beginbackgroundtask) for more info.
+Listen for the OS forcibly stopping the background task, so you can 'clean up' or react to it. By the time this event fires, `isRunning()` already returns `false`, even though `stop()` was never called from JS.
+
+> The library cannot interrupt your task function: it keeps running until it returns. If it loops, check `BackgroundService.isRunning()` (or listen to this event) and exit, especially before starting a new task from this handler.
+- **iOS**: fired shortly before the app's remaining background time reaches 0. Check the iOS [documentation](https://developer.apple.com/documentation/uikit/uiapplication/1623031-beginbackgroundtask) for more info.
+- **Android**: fired when the OS kills the foreground service because it exceeded its type-specific time limit ([`Service.onTimeout`](https://developer.android.com/reference/android/app/Service#onTimeout(int)), API 34+). On older Android versions there is no such time limit, so this event is never fired.
 
 ```js
 BackgroundService.on('expiration', () => {
@@ -226,6 +245,20 @@ BackgroundService.on('expiration', () => {
 
 await BackgroundService.start(veryIntensiveTask, options);
 
+```
+
+#### 'stopped'
+**Android only.** Listen for the native service stopping on its own, outside of an OS timeout (see [`'expiration'`](#expiration)), when no `start()` call is waiting for it, e.g. the service was restarted by the system and could not go back to the foreground. By the time this event fires, `isRunning()` already returns `false`. It is never fired by your own `stop()` call. As with `'expiration'`, your task function is not interrupted.
+
+The listener receives `{ reason }`, where `reason` is one of:
+- `'start_not_allowed'`: Android refused to start a foreground service from the background (Android 12+).
+- `'permission'`: a runtime permission required by the `foregroundServiceType` is missing or was revoked (Android 14+).
+- `'no_task_options'`: the service was started without its task options.
+
+```js
+BackgroundService.on('stopped', ({ reason }) => {
+    console.log('Background task stopped by the system:', reason);
+});
 ```
 
 ## Maintainers
