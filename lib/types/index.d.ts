@@ -37,6 +37,8 @@ declare class BackgroundServer extends EventEmitter<"expiration" | "stopped", an
     private _stopTask;
     /** @private */
     private _isRunning;
+    /** @private Generation of the last task that ended (resolved or rejected) */
+    private _endedTask;
     /** @private @type {BackgroundTaskOptions} */
     private _currentOptions;
     /**
