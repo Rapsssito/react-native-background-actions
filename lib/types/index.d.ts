@@ -39,6 +39,8 @@ declare class BackgroundServer extends EventEmitter<"expiration" | "stopped", an
     private _isRunning;
     /** @private Generation of the last task that ended (resolved or rejected) */
     private _endedTask;
+    /** @private Task functions started and not settled yet, superseded ones included */
+    private _runningTasks;
     /** @private @type {BackgroundTaskOptions} */
     private _currentOptions;
     /**
@@ -88,6 +90,13 @@ declare class BackgroundServer extends EventEmitter<"expiration" | "stopped", an
      * otherwise, so a failed `start()` leaves this at `false`.
      */
     isRunning(): boolean;
+    /**
+     * Returns if a task function started by the library is still running.
+     *
+     * Unlike `isRunning()`, it stays `true` after `stop()`, `'expiration'` or `'stopped'`
+     * until the task function returns or throws, since the library cannot interrupt it.
+     */
+    isTaskRunning(): boolean;
     /**
      * @template T
      *
