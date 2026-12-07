@@ -23,6 +23,8 @@ class BackgroundServer extends EventEmitter {
         this._stopTask = () => {};
         /** @private */
         this._isRunning = false;
+        /** @private Generation of the last task that ended (resolved or rejected) */
+        this._endedTask = 0;
         /** @private @type {BackgroundTaskOptions} */
         this._currentOptions;
         this._addListeners();
@@ -105,8 +107,10 @@ class BackgroundServer extends EventEmitter {
             this._isRunning = false;
             const generation = this._runnedTasks;
             await RNBackgroundActions.start(this._currentOptions);
-            // A newer start() may have been called meanwhile and stopped this service natively.
-            if (this._runnedTasks === generation) this._isRunning = true;
+            // A newer start() may have been called meanwhile and stopped this service natively,
+            // or the task may have already ended and called stop() before start() resumed.
+            if (this._runnedTasks === generation && this._endedTask !== generation)
+                this._isRunning = true;
         } else {
             await RNBackgroundActions.start(this._currentOptions);
             this._isRunning = true;
@@ -126,11 +130,18 @@ class BackgroundServer extends EventEmitter {
         return async () => {
             await new Promise((resolve) => {
                 self._stopTask = resolve;
-                task(parameters).then(() => {
+                const onEnd = () => {
+                    self._endedTask = taskGeneration;
                     // A newer start() may have superseded this task while it was still
                     // running (e.g. restarted from an 'expiration' handler). Only the
                     // generation that is still current is allowed to stop the service.
                     if (self._runnedTasks === taskGeneration) self.stop();
+                };
+                task(parameters).then(onEnd, (error) => {
+                    // A failing task ends the service too, or it would stay running forever.
+                    // The error is rethrown so it is still reported as an unhandled rejection.
+                    onEnd();
+                    throw error;
                 });
             });
         };

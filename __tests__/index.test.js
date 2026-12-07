@@ -340,3 +340,42 @@ test('stale-start-does-not-mark-running', async () => {
     finishB();
     await flushPromises();
 });
+
+test('rejected-task-stops-service', async () => {
+    Platform.OS = 'android';
+    /** @type {(e: any) => void} */
+    let rejectTask = () => {};
+    const task = jest.fn(
+        // @ts-ignore
+        async () => await new Promise((_, reject) => (rejectTask = reject))
+    );
+    await BackgroundActions.start(task, defaultOptions);
+    expect(BackgroundActions.isRunning()).toBe(true);
+    RNBackgroundActionsModule.stop.mockClear();
+    rejectTask(new Error('task failed'));
+    await flushPromises();
+    // A failing task must end the service like a finishing one, or it stays running forever.
+    expect(RNBackgroundActionsModule.stop).toHaveBeenCalledTimes(1);
+    expect(BackgroundActions.isRunning()).toBe(false);
+});
+
+test('task-ending-before-start-resolves-keeps-not-running', async () => {
+    Platform.OS = 'android';
+    // The jest mock of registerHeadlessTask runs the task right away, before the native start()
+    // resolves: a task that finishes at once calls stop() before start() resumes.
+    /** @type {(v?: any) => void} */
+    let resolveStart = () => {};
+    RNBackgroundActionsModule.start.mockImplementationOnce(
+        () => new Promise((resolve) => (resolveStart = resolve))
+    );
+    const startPromise = BackgroundActions.start(
+        jest.fn(async () => {}),
+        defaultOptions
+    );
+    await flushPromises();
+    expect(BackgroundActions.isRunning()).toBe(false);
+    resolveStart();
+    await startPromise;
+    // The task already ended and stopped the service: start() must not mark it running again.
+    expect(BackgroundActions.isRunning()).toBe(false);
+});
