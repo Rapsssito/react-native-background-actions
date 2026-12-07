@@ -379,3 +379,62 @@ test('task-ending-before-start-resolves-keeps-not-running', async () => {
     // The task already ended and stopped the service: start() must not mark it running again.
     expect(BackgroundActions.isRunning()).toBe(false);
 });
+
+test('isTaskRunning-follows-task', async () => {
+    Platform.OS = 'android';
+    let promiseFinish = () => {};
+    const task = jest.fn(
+        // @ts-ignore
+        async () => await new Promise((resolve) => (promiseFinish = resolve))
+    );
+    expect(BackgroundActions.isTaskRunning()).toBe(false);
+    await BackgroundActions.start(task, defaultOptions);
+    expect(BackgroundActions.isTaskRunning()).toBe(true);
+    promiseFinish();
+    await flushPromises();
+    expect(BackgroundActions.isTaskRunning()).toBe(false);
+});
+
+test('isTaskRunning-after-expiration', async () => {
+    Platform.OS = 'android';
+    let promiseFinish = () => {};
+    const task = jest.fn(
+        // @ts-ignore
+        async () => await new Promise((resolve) => (promiseFinish = resolve))
+    );
+    await BackgroundActions.start(task, defaultOptions);
+    nativeListener('expiration')();
+    // The OS ended the service, but the task function is still running.
+    expect(BackgroundActions.isRunning()).toBe(false);
+    expect(BackgroundActions.isTaskRunning()).toBe(true);
+    promiseFinish();
+    await flushPromises();
+    expect(BackgroundActions.isTaskRunning()).toBe(false);
+});
+
+test('isTaskRunning-after-rejection', async () => {
+    Platform.OS = 'android';
+    /** @type {(e: any) => void} */
+    let rejectTask = () => {};
+    const task = jest.fn(
+        // @ts-ignore
+        async () => await new Promise((_, reject) => (rejectTask = reject))
+    );
+    await BackgroundActions.start(task, defaultOptions);
+    expect(BackgroundActions.isTaskRunning()).toBe(true);
+    rejectTask(new Error('task failed'));
+    await flushPromises();
+    expect(BackgroundActions.isTaskRunning()).toBe(false);
+});
+
+test('sync-throwing-task-does-not-stay-running', async () => {
+    Platform.OS = 'ios';
+    const task = jest.fn(() => {
+        throw new Error('sync failure');
+    });
+    // @ts-ignore
+    await BackgroundActions.start(task, defaultOptions);
+    await flushPromises();
+    expect(BackgroundActions.isTaskRunning()).toBe(false);
+    await BackgroundActions.stop();
+});
