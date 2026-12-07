@@ -122,7 +122,14 @@ class BackgroundServer extends EventEmitter {
             // the new one is confirmed in the foreground.
             this._isRunning = false;
             const generation = this._runnedTasks;
-            await RNBackgroundActions.start(this._currentOptions);
+            try {
+                await RNBackgroundActions.start(this._currentOptions);
+            } catch (error) {
+                // The previous service was stopped and the new one did not start: the library
+                // may be idle now, unless a newer start() is on its way.
+                if (this._runnedTasks === generation) this._checkEnd();
+                throw error;
+            }
             // A newer start() may have been called meanwhile and stopped this service natively,
             // or the task may have already ended and called stop() before start() resumed.
             if (this._runnedTasks === generation && this._endedTask !== generation) {
@@ -164,10 +171,8 @@ class BackgroundServer extends EventEmitter {
                 try {
                     taskPromise = task(parameters);
                 } catch (error) {
-                    // Thrown synchronously: rejects this wrapper as before, without stopping
-                    self._runningTasks--;
-                    self._checkEnd();
-                    throw error;
+                    // Thrown synchronously (non-async task): handled like a rejection below
+                    taskPromise = Promise.reject(error);
                 }
                 taskPromise.then(onEnd, (error) => {
                     // A failing task ends the service too, or it would stay running forever.

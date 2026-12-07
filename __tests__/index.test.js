@@ -436,7 +436,23 @@ test('sync-throwing-task-does-not-stay-running', async () => {
     await BackgroundActions.start(task, defaultOptions);
     await flushPromises();
     expect(BackgroundActions.isTaskRunning()).toBe(false);
-    await BackgroundActions.stop();
+    // Like a rejected task, it ends the service.
+    expect(BackgroundActions.isRunning()).toBe(false);
+});
+
+test('sync-throwing-task-stops-service-android', async () => {
+    Platform.OS = 'android';
+    RNBackgroundActionsModule.stop.mockClear();
+    const task = jest.fn(() => {
+        throw new Error('sync failure');
+    });
+    // The jest mock of registerHeadlessTask runs the task before start() resolves.
+    // @ts-ignore
+    await BackgroundActions.start(task, defaultOptions);
+    await flushPromises();
+    expect(RNBackgroundActionsModule.stop).toHaveBeenCalledTimes(1);
+    expect(BackgroundActions.isRunning()).toBe(false);
+    expect(BackgroundActions.isTaskRunning()).toBe(false);
 });
 
 // Starts a service whose task never runs (headless task not started yet), so that
@@ -582,3 +598,58 @@ test('end-listener-throwing-does-not-break-stop', async () => {
         BackgroundActions.off('end', handler);
     }
 });
+
+test('rejected-restart-emits-end', () =>
+    withEndHandler(async (handler) => {
+        await startWithoutTask();
+        // The native start() stops the previous service, then fails: nothing runs anymore.
+        // @ts-ignore
+        AppRegistry.registerHeadlessTask.mockImplementationOnce(() => {});
+        RNBackgroundActionsModule.start.mockRejectedValueOnce(
+            Object.assign(new Error('denied'), { code: 'E_START_NOT_ALLOWED' })
+        );
+        await expect(
+            BackgroundActions.start(
+                jest.fn(async () => {}),
+                defaultOptions
+            )
+        ).rejects.toMatchObject({ code: 'E_START_NOT_ALLOWED' });
+        expect(BackgroundActions.isRunning()).toBe(false);
+        expect(handler).toHaveBeenCalledTimes(1);
+    }));
+
+test('superseded-start-does-not-emit-end', () =>
+    withEndHandler(async (handler) => {
+        await startWithoutTask();
+        /** @type {(e: any) => void} */
+        let rejectA = () => {};
+        /** @type {(v?: any) => void} */
+        let resolveB = () => {};
+        RNBackgroundActionsModule.start
+            .mockImplementationOnce(() => new Promise((_, reject) => (rejectA = reject)))
+            .mockImplementationOnce(() => new Promise((resolve) => (resolveB = resolve)));
+        // @ts-ignore
+        AppRegistry.registerHeadlessTask.mockImplementation(() => {});
+        try {
+            const startA = BackgroundActions.start(
+                jest.fn(async () => {}),
+                defaultOptions
+            );
+            const startB = BackgroundActions.start(
+                jest.fn(async () => {}),
+                defaultOptions
+            );
+            rejectA(Object.assign(new Error('superseded'), { code: 'E_SUPERSEDED' }));
+            await expect(startA).rejects.toMatchObject({ code: 'E_SUPERSEDED' });
+            // B is still starting: the library is not idle.
+            expect(handler).not.toHaveBeenCalled();
+            resolveB();
+            await startB;
+            expect(BackgroundActions.isRunning()).toBe(true);
+            await BackgroundActions.stop();
+            expect(handler).toHaveBeenCalledTimes(1);
+        } finally {
+            // @ts-ignore
+            AppRegistry.registerHeadlessTask.mockImplementation(async (taskName, task) => task()());
+        }
+    }));
