@@ -438,3 +438,147 @@ test('sync-throwing-task-does-not-stay-running', async () => {
     expect(BackgroundActions.isTaskRunning()).toBe(false);
     await BackgroundActions.stop();
 });
+
+// Starts a service whose task never runs (headless task not started yet), so that
+// isTaskRunning() stays false and only the service state matters.
+const startWithoutTask = async () => {
+    Platform.OS = 'android';
+    // @ts-ignore
+    AppRegistry.registerHeadlessTask.mockImplementationOnce(() => {});
+    await BackgroundActions.start(
+        jest.fn(async () => {}),
+        defaultOptions
+    );
+    expect(BackgroundActions.isRunning()).toBe(true);
+    expect(BackgroundActions.isTaskRunning()).toBe(false);
+};
+
+/** @param {(handler: jest.Mock) => Promise<void>} body */
+const withEndHandler = async (body) => {
+    const handler = jest.fn();
+    BackgroundActions.on('end', handler);
+    try {
+        await body(handler);
+    } finally {
+        BackgroundActions.off('end', handler);
+    }
+};
+
+test('end-after-task-finishes', () =>
+    withEndHandler(async (handler) => {
+        Platform.OS = 'android';
+        let promiseFinish = () => {};
+        // @ts-ignore
+        const task = jest.fn(async () => await new Promise((resolve) => (promiseFinish = resolve)));
+        await BackgroundActions.start(task, defaultOptions);
+        expect(handler).not.toHaveBeenCalled();
+        promiseFinish();
+        await flushPromises();
+        expect(handler).toHaveBeenCalledTimes(1);
+        expect(handler).toHaveBeenCalledWith();
+        // A later stop() on an idle library emits nothing more.
+        await BackgroundActions.stop();
+        expect(handler).toHaveBeenCalledTimes(1);
+    }));
+
+test('end-on-ios', () =>
+    withEndHandler(async (handler) => {
+        Platform.OS = 'ios';
+        let promiseFinish = () => {};
+        // @ts-ignore
+        const task = jest.fn(async () => await new Promise((resolve) => (promiseFinish = resolve)));
+        await BackgroundActions.start(task, defaultOptions);
+        promiseFinish();
+        await flushPromises();
+        expect(handler).toHaveBeenCalledTimes(1);
+    }));
+
+test('end-after-expiration-waits-for-task', () =>
+    withEndHandler(async (handler) => {
+        Platform.OS = 'android';
+        let promiseFinish = () => {};
+        // @ts-ignore
+        const task = jest.fn(async () => await new Promise((resolve) => (promiseFinish = resolve)));
+        await BackgroundActions.start(task, defaultOptions);
+        nativeListener('expiration')();
+        // The task function is still running: the library is not idle yet.
+        expect(handler).not.toHaveBeenCalled();
+        promiseFinish();
+        await flushPromises();
+        expect(handler).toHaveBeenCalledTimes(1);
+    }));
+
+test('end-at-expiration-without-task', () =>
+    withEndHandler(async (handler) => {
+        await startWithoutTask();
+        nativeListener('expiration')();
+        expect(handler).toHaveBeenCalledTimes(1);
+    }));
+
+test('end-at-stopped-event-without-task', () =>
+    withEndHandler(async (handler) => {
+        await startWithoutTask();
+        nativeListener('stopped')({ reason: 'permission' });
+        expect(handler).toHaveBeenCalledTimes(1);
+    }));
+
+test('stop-when-idle-does-not-emit-end', () =>
+    withEndHandler(async (handler) => {
+        expect(BackgroundActions.isRunning()).toBe(false);
+        expect(BackgroundActions.isTaskRunning()).toBe(false);
+        await BackgroundActions.stop();
+        nativeListener('expiration')();
+        expect(handler).not.toHaveBeenCalled();
+    }));
+
+test('restart-does-not-emit-end', () =>
+    withEndHandler(async (handler) => {
+        Platform.OS = 'android';
+        let finish1 = () => {};
+        // @ts-ignore
+        const task1 = jest.fn(async () => await new Promise((resolve) => (finish1 = resolve)));
+        let finish2 = () => {};
+        // @ts-ignore
+        const task2 = jest.fn(async () => await new Promise((resolve) => (finish2 = resolve)));
+        await BackgroundActions.start(task1, defaultOptions);
+        await BackgroundActions.start(task2, defaultOptions);
+        finish1();
+        await flushPromises();
+        // task2 still runs in the new service.
+        expect(handler).not.toHaveBeenCalled();
+        finish2();
+        await flushPromises();
+        expect(handler).toHaveBeenCalledTimes(1);
+    }));
+
+test('restart-of-idle-service-does-not-emit-end', () =>
+    withEndHandler(async (handler) => {
+        await startWithoutTask();
+        // start() marks the previous service as not running, with no task running.
+        await startWithoutTask();
+        expect(handler).not.toHaveBeenCalled();
+        await BackgroundActions.stop();
+        expect(handler).toHaveBeenCalledTimes(1);
+    }));
+
+test('concurrent-stops-emit-one-end', () =>
+    withEndHandler(async (handler) => {
+        await startWithoutTask();
+        await Promise.all([BackgroundActions.stop(), BackgroundActions.stop()]);
+        expect(handler).toHaveBeenCalledTimes(1);
+    }));
+
+test('end-listener-throwing-does-not-break-stop', async () => {
+    const handler = jest.fn(() => {
+        throw new Error('listener failure');
+    });
+    BackgroundActions.on('end', handler);
+    try {
+        await startWithoutTask();
+        await expect(BackgroundActions.stop()).resolves.toBeUndefined();
+        expect(handler).toHaveBeenCalledTimes(1);
+        expect(BackgroundActions.isRunning()).toBe(false);
+    } finally {
+        BackgroundActions.off('end', handler);
+    }
+});

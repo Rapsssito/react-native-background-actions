@@ -12,7 +12,7 @@ import EventEmitter from 'eventemitter3';
  *            progressBar?: {max: number, value: number, indeterminate?: boolean},
  *            foregroundServiceType?: Array<'dataSync'|'mediaPlayback'|'phoneCall'|'location'|'connectedDevice'|'mediaProjection'|'camera'|'microphone'|'health'|'remoteMessaging'|'systemExempted'|'shortService'|'specialUse'>
  *            }} BackgroundTaskOptions
- * @extends EventEmitter<'expiration'|'stopped',any>
+ * @extends EventEmitter<'expiration'|'stopped'|'end',any>
  */
 class BackgroundServer extends EventEmitter {
     constructor() {
@@ -27,6 +27,8 @@ class BackgroundServer extends EventEmitter {
         this._endedTask = 0;
         /** @private Task functions started and not settled yet, superseded ones included */
         this._runningTasks = 0;
+        /** @private Whether a service or a task has run since the last 'end' event */
+        this._busy = false;
         /** @private @type {BackgroundTaskOptions} */
         this._currentOptions;
         this._addListeners();
@@ -42,6 +44,7 @@ class BackgroundServer extends EventEmitter {
             // though stop() was never called from JS.
             this._isRunning = false;
             this.emit('expiration');
+            this._checkEnd();
         });
         // Android only: iOS doesn't declare this event (subscribing to it is a redbox in debug).
         if (Platform.OS === 'android')
@@ -50,6 +53,7 @@ class BackgroundServer extends EventEmitter {
                 // was waiting for it, e.g. after a system restart it could not go foreground.
                 this._isRunning = false;
                 this.emit('stopped', data);
+                this._checkEnd();
             });
     }
 
@@ -121,11 +125,14 @@ class BackgroundServer extends EventEmitter {
             await RNBackgroundActions.start(this._currentOptions);
             // A newer start() may have been called meanwhile and stopped this service natively,
             // or the task may have already ended and called stop() before start() resumed.
-            if (this._runnedTasks === generation && this._endedTask !== generation)
+            if (this._runnedTasks === generation && this._endedTask !== generation) {
                 this._isRunning = true;
+                this._busy = true;
+            }
         } else {
             await RNBackgroundActions.start(this._currentOptions);
             this._isRunning = true;
+            this._busy = true;
             finalTask();
         }
     }
@@ -145,18 +152,21 @@ class BackgroundServer extends EventEmitter {
                 const onEnd = () => {
                     self._runningTasks--;
                     self._endedTask = taskGeneration;
+                    self._checkEnd();
                     // A newer start() may have superseded this task while it was still
                     // running (e.g. restarted from an 'expiration' handler). Only the
                     // generation that is still current is allowed to stop the service.
                     if (self._runnedTasks === taskGeneration) self.stop();
                 };
                 self._runningTasks++;
+                self._busy = true;
                 let taskPromise;
                 try {
                     taskPromise = task(parameters);
                 } catch (error) {
                     // Thrown synchronously: rejects this wrapper as before, without stopping
                     self._runningTasks--;
+                    self._checkEnd();
                     throw error;
                 }
                 taskPromise.then(onEnd, (error) => {
@@ -195,6 +205,23 @@ class BackgroundServer extends EventEmitter {
         this._stopTask();
         await RNBackgroundActions.stop();
         this._isRunning = false;
+        this._checkEnd();
+    }
+
+    /**
+     * @private
+     * Emits 'end' once the library is idle again: no service and no task function running.
+     */
+    _checkEnd() {
+        if (!this._busy || this._isRunning || this._runningTasks > 0) return;
+        this._busy = false;
+        try {
+            this.emit('end');
+        } catch (error) {
+            // A failing listener must not break stop() or the native event handlers:
+            // report it as an unhandled rejection instead.
+            Promise.reject(error);
+        }
     }
 }
 

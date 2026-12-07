@@ -28,9 +28,9 @@ declare const backgroundServer: BackgroundServer;
  *            progressBar?: {max: number, value: number, indeterminate?: boolean},
  *            foregroundServiceType?: Array<'dataSync'|'mediaPlayback'|'phoneCall'|'location'|'connectedDevice'|'mediaProjection'|'camera'|'microphone'|'health'|'remoteMessaging'|'systemExempted'|'shortService'|'specialUse'>
  *            }} BackgroundTaskOptions
- * @extends EventEmitter<'expiration'|'stopped',any>
+ * @extends EventEmitter<'expiration'|'stopped'|'end',any>
  */
-declare class BackgroundServer extends EventEmitter<"expiration" | "stopped", any> {
+declare class BackgroundServer extends EventEmitter<"expiration" | "stopped" | "end", any> {
     /** @private */
     private _runnedTasks;
     /** @private @type {(arg0?: any) => void} */
@@ -41,6 +41,8 @@ declare class BackgroundServer extends EventEmitter<"expiration" | "stopped", an
     private _endedTask;
     /** @private Task functions started and not settled yet, superseded ones included */
     private _runningTasks;
+    /** @private Whether a service or a task has run since the last 'end' event */
+    private _busy;
     /** @private @type {BackgroundTaskOptions} */
     private _currentOptions;
     /**
@@ -142,5 +144,10 @@ declare class BackgroundServer extends EventEmitter<"expiration" | "stopped", an
      * @returns {Promise<void>}
      */
     stop(): Promise<void>;
+    /**
+     * @private
+     * Emits 'end' once the library is idle again: no service and no task function running.
+     */
+    private _checkEnd;
 }
 import EventEmitter from "eventemitter3";
