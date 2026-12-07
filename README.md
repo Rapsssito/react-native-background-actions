@@ -27,6 +27,7 @@ React Native background service library for running **background tasks forever i
   - [Events](#events)
     - ['expiration'](#expiration)
     - ['stopped'](#stopped)
+    - ['end'](#end)
 - [Maintainers](#maintainers)
 - [Acknowledgments](#acknowledgments)
 - [License](#license)
@@ -107,6 +108,8 @@ try {
     console.warn('Background task not started:', e.code, e.message);
 }
 ```
+
+`isRunning()` tells whether the background service is running. `isTaskRunning()` tells whether your task function is still running: it stays `true` after `stop()`, [`'expiration'`](#expiration) or [`'stopped'`](#stopped) until the function returns or throws, since the library cannot interrupt it.
 
 ### Options
 | Property                | Type                                                       | Description                                                                                                                                                                    |
@@ -258,6 +261,15 @@ The listener receives `{ reason }`, where `reason` is one of:
 ```js
 BackgroundService.on('stopped', ({ reason }) => {
     console.log('Background task stopped by the system:', reason);
+});
+```
+
+#### 'end'
+Listen for the library becoming idle again: no service running and no task function running (`isRunning()` and `isTaskRunning()` both return `false`). It fires once each time, whatever ended the service (`stop()`, the end or failure of your task, [`'expiration'`](#expiration) or [`'stopped'`](#stopped)), and only once your task function has returned. It is not fired when `start()` replaces a running task with a new one. The listener receives no arguments: listen to `'expiration'` and `'stopped'` to know why the service stopped.
+
+```js
+BackgroundService.on('end', () => {
+    // Safe to start a new background task from here
 });
 ```
 
