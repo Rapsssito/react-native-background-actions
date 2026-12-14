@@ -1,3 +1,9 @@
+## [4.2.1](https://github.com/Rapsssito/react-native-background-actions/compare/v4.2.0...v4.2.1) (2026-12-14)
+
+### Bug Fixes
+
+* **ios:** exclude SwiftPM manifest from CocoaPods sources ([#281](https://github.com/Rapsssito/react-native-background-actions/issues/281)) ([2622506](https://github.com/Rapsssito/react-native-background-actions/commit/2622506d560ac65d782d4de412f1aef55cf90ed7))
+
 # [4.2.0](https://github.com/Rapsssito/react-native-background-actions/compare/v4.1.1...v4.2.0) (2026-12-01)
 
 ### Bug Fixes
