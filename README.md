@@ -235,17 +235,30 @@ function handleOpenURL(evt) {
 Listen for the OS forcibly stopping the background task, so you can 'clean up' or react to it. By the time this event fires, `isRunning()` already returns `false`, even though `stop()` was never called from JS.
 
 > The library cannot interrupt your task function: it keeps running until it returns. If it loops, check `BackgroundService.isRunning()` (or listen to this event) and exit, especially before starting a new task from this handler.
-- **iOS**: fired shortly before the app's remaining background time reaches 0. Check the iOS [documentation](https://developer.apple.com/documentation/uikit/uiapplication/1623031-beginbackgroundtask) for more info.
+- **iOS**: fired shortly before the app's remaining background time reaches 0, usually about 30 seconds after the app goes to the background. It is not fired while the app stays in the foreground. Check the iOS [documentation](https://developer.apple.com/documentation/uikit/uiapplication/1623031-beginbackgroundtask) for more info.
 - **Android**: fired when the OS kills the foreground service because it exceeded its type-specific time limit ([`Service.onTimeout`](https://developer.android.com/reference/android/app/Service#onTimeout(int)), API 34+). On older Android versions there is no such time limit, so this event is never fired.
 
 ```js
-BackgroundService.on('expiration', () => {
-    console.log('I am being closed :(');
+let nextItem = 0;
+
+const uploadItems = async ({ items }) => {
+    // isRunning() returns false once the task has expired, which ends the loop
+    while (nextItem < items.length && BackgroundService.isRunning()) {
+        await uploadItem(items[nextItem]); // Your own async function
+        nextItem++;
+    }
+};
+
+// Add the listener once, before calling start()
+BackgroundService.on('expiration', async () => {
+    await saveProgress(nextItem); // Your own async function, e.g. to continue from here next time
 });
 
-await BackgroundService.start(veryIntensiveTask, options);
-
+await BackgroundService.start(uploadItems, { ...options, parameters: { items } });
 ```
+
+> Keep the listener short: the OS can suspend the app a few seconds after this event.
+> The listener cannot run while your task is blocking the JS thread. Split long synchronous work into small steps with an `await sleep(0)` between them, or on iOS the listener may only run when the app is opened again.
 
 #### 'stopped'
 **Android only.** Listen for the native service stopping on its own, outside of an OS timeout (see [`'expiration'`](#expiration)), when no `start()` call is waiting for it, e.g. the service was restarted by the system and could not go back to the foreground. By the time this event fires, `isRunning()` already returns `false`. It is never fired by your own `stop()` call. As with `'expiration'`, your task function is not interrupted.
