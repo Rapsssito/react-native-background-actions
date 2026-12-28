@@ -1,3 +1,9 @@
+# [4.3.0](https://github.com/Rapsssito/react-native-background-actions/compare/v4.2.1...v4.3.0) (2026-12-28)
+
+### Features
+
+* make the real state easier to know ('end' event, isTaskRunning()) and fix isRunning() staying trueFeat/end event is task running ([#282](https://github.com/Rapsssito/react-native-background-actions/issues/282)) ([baf96d1](https://github.com/Rapsssito/react-native-background-actions/commit/baf96d1653fb4018c803dd4b2db90dbc34131562))
+
 ## [4.2.1](https://github.com/Rapsssito/react-native-background-actions/compare/v4.2.0...v4.2.1) (2026-12-14)
 
 ### Bug Fixes
